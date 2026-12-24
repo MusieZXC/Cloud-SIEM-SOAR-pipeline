@@ -1,0 +1,33 @@
+title: Unauthorized IAM User or Access Key Creation
+id: 9b2d8f1e-4c3a-4e2b-8a1d-9f8e7d6c5b4a
+status: experimental
+description: Detects creation of IAM users, access keys, or administrative policy attachments which may indicate privilege escalation or persistence.
+author: Security Operations Team
+references:
+  - https://attack.mitre.org/techniques/T1136/003/
+  - https://attack.mitre.org/techniques/T1098/
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection_events:
+    eventSource: iam.amazonaws.com
+    eventName:
+      - CreateUser
+      - CreateAccessKey
+      - AttachUserPolicy
+      - AttachRolePolicy
+  selection_policies:
+    eventSource: iam.amazonaws.com
+    requestParameters.policyArn:
+      - arn:aws:iam::aws:policy/AdministratorAccess
+      - arn:aws:iam::aws:policy/IAMFullAccess
+  condition: selection_events or selection_policies
+falsepositives:
+  - Automated Terraform or CI/CD pipeline deployments using authorized administrative roles.
+level: high
+tags:
+  - attack.persistence
+  - attack.privilege_escalation
+  - attack.t1136.003
+  - attack.t1098
