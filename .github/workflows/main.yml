@@ -1,0 +1,132 @@
+name: DevSecOps CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  # =========================================================================
+  # JOB 1: TERRAFORM LINTING, VALIDATION & SECURITY SCANNING
+  # =========================================================================
+  terraform-security-check:
+    name: Terraform Lint & Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Setup HashiCorp Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.5.7"
+
+      - name: Check Terraform Formatting
+        run: terraform fmt -check -recursive terraform/
+
+      - name: Initialize Terraform Working Directory
+        run: terraform -chdir=terraform init -backend=false
+
+      - name: Validate Terraform Syntax
+        run: terraform -chdir=terraform validate
+
+      - name: Run Security Static Analysis (tfsec)
+        uses: aquasecurity/tfsec-action@v1.0.3
+        with:
+          working_directory: terraform
+          soft_fail: false
+
+  # =========================================================================
+  # JOB 2: SIGMA DETECTION RULE SYNTAX VALIDATION
+  # =========================================================================
+  sigma-rule-validation:
+    name: SIGMA Detection Rule Linting
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install SIGMA CLI & YAML Validator
+        run: |
+          python -m pip install --upgrade pip
+          pip install sigma-cli pyyaml
+
+      - name: Validate SIGMA Rule Syntax
+        run: |
+          if [ ! -d "rules" ]; then
+            echo "No rules/ directory found yet. Skipping."
+            exit 0
+          fi
+          sigma --help >/dev/null
+          python - <<'PY'
+          import glob, sys, yaml
+          files = glob.glob("rules/**/*.yml", recursive=True) + glob.glob("rules/**/*.yaml", recursive=True)
+          if not files:
+              print("No YAML Sigma rules found under rules/.")
+              sys.exit(0)
+          required = {"title", "logsource", "detection"}
+          for path in sorted(files):
+              with open(path, "r", encoding="utf-8") as f:
+                  doc = yaml.safe_load(f)
+              missing = required - set((doc or {}).keys())
+              if missing:
+                  print(f"ERROR {path}: missing keys {sorted(missing)}")
+                  sys.exit(1)
+              print(f"OK {path}")
+          PY
+
+  # =========================================================================
+  # JOB 3: PYTHON CODE LINTING & AUTOMATED UNIT TESTING
+  # =========================================================================
+  python-quality-and-tests:
+    name: Python Lint & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install flake8 black pytest moto boto3
+
+      - name: Code Style Check (Black)
+        run: black --check src/
+
+      - name: Python Linter (flake8)
+        run: |
+          flake8 src/ --count --select=E9,F63,F7,F82 --show-source --statistics
+          flake8 src/ --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
+
+      - name: Execute Unit Test Suite (pytest + moto)
+        env:
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_ACCESS_KEY_ID: testing
+          AWS_SECRET_ACCESS_KEY: testing
+        run: |
+          if [ -d "tests" ]; then
+            pytest tests/ -v
+          else
+            echo "No tests/ directory found yet. Skipping pytest."
+          fi
+
